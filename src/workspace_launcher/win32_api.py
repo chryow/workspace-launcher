@@ -1,9 +1,10 @@
 """Win32 API wrapper using pure Python ctypes (zero third-party dependencies).
 
-Optimized for minimal CPU, memory, and Win32 kernel handle overhead:
+Security & efficiency highlights:
+- Loads system DLLs strictly from System32 (LOAD_LIBRARY_SEARCH_SYSTEM32) to prevent DLL hijacking
+- Enforces an allowlist of safe URI schemes and rejects control characters in launch commands
 - Per-Monitor DPI Awareness v2 initialization
-- Early filtering inside EnumWindows (skips hidden/cloaked/tool windows before OpenProcess)
-- Bounded PID -> executable path cache + reusable ctypes buffers
+- Early filtering inside EnumWindows + bounded PID->path cache + reusable ctypes buffers
 - DWM extended frame bounds compensation & two-pass cross-DPI positioning
 """
 
@@ -46,7 +47,67 @@ PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 DETACHED_PROCESS = 0x00000008
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 
+# Restrict ctypes DLL loads strictly to %SystemRoot%\System32 (mitigates CWE-427 DLL hijacking)
+LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800
+
 _PID_CACHE_MAX = 256
+
+# Allowlisted URI protocols permitted with Shell/os.startfile (blocks file://, ms-msdt:, search-ms:, etc.)
+ALLOWED_URI_SCHEMES: frozenset[str] = frozenset(
+    {
+        "http",
+        "https",
+        "steam",
+        "spotify",
+        "discord",
+        "com.epicgames.launcher",
+        "battlenet",
+        "uplay",
+        "origin",
+        "xbox",
+        "ms-settings",
+    }
+)
+
+
+def classify_and_validate_launch(
+    command: str,
+    args: list[str] | None = None,
+    working_dir: str | None = None,
+) -> tuple[str, list[str], str | None, bool]:
+    """Validate command, args, and working_dir; return (cmd, args, cwd, is_uri).
+
+    Raises ValueError for control chars, empty commands, or disallowed URI schemes.
+    """
+    cmd = command.strip()
+    if not cmd:
+        raise ValueError("App command cannot be empty")
+
+    for label, val in (("command", cmd), *(("arg", a) for a in (args or []))):
+        if "\x00" in val or "\r" in val or "\n" in val:
+            raise ValueError(f"Rejected control characters in launch {label}")
+
+    cwd = working_dir.strip() if working_dir else None
+    if cwd is not None:
+        if "\x00" in cwd or "\r" in cwd or "\n" in cwd:
+            raise ValueError("Rejected control characters in working_dir")
+
+    scheme = cmd.split(":", 1)[0].lower() if ":" in cmd else ""
+    looks_like_uri = "://" in cmd or (
+        len(scheme) > 1
+        and not Path(cmd).drive
+        and not cmd.startswith("\\")
+        and scheme.replace("-", "").replace("+", "").replace(".", "").isalnum()
+    )
+    if looks_like_uri:
+        if scheme not in ALLOWED_URI_SCHEMES:
+            raise ValueError(
+                f"Blocked disallowed URI scheme '{scheme}:'. "
+                f"Allowed schemes: {', '.join(sorted(ALLOWED_URI_SCHEMES))}"
+            )
+        return cmd, list(args or []), cwd, True
+
+    return cmd, list(args or []), cwd, False
 
 
 class WindowBackend(abc.ABC):
@@ -105,28 +166,37 @@ class Win32Backend(WindowBackend):
 
         from ctypes import wintypes
 
-        self._wintypes = wintypes
-        self._user32 = ctypes.WinDLL("user32", use_last_error=True)
-        self._kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        self._dwmapi = self._try_load_dll("dwmapi")
-        self._shcore = self._try_load_dll("shcore")
-        self._shell32 = self._try_load_dll("shell32")
+        self._wintypes: Any = wintypes
+        self._win_dll: Any = ctypes.WinDLL  # type: ignore[attr-defined]
+        self._win_functype: Any = ctypes.WINFUNCTYPE  # type: ignore[attr-defined]
 
-        # Reusable buffers & bounded PID->path cache avoid repeated allocations/syscalls during polling
-        self._class_buf = ctypes.create_unicode_buffer(128)
-        self._path_buf = ctypes.create_unicode_buffer(512)
-        self._rect_buf = wintypes.RECT()
-        self._dword_buf = wintypes.DWORD(0)
+        self._user32: Any = self._load_system_dll("user32", required=True)
+        self._kernel32: Any = self._load_system_dll("kernel32", required=True)
+        self._dwmapi: Any = self._load_system_dll("dwmapi", required=False)
+        self._shcore: Any = self._load_system_dll("shcore", required=False)
+        self._shell32: Any = self._load_system_dll("shell32", required=False)
+
+        self._class_buf: Any = ctypes.create_unicode_buffer(128)
+        self._path_buf: Any = ctypes.create_unicode_buffer(512)
+        self._rect_buf: Any = wintypes.RECT()
+        self._dword_buf: Any = wintypes.DWORD(0)
         self._pid_path_cache: dict[int, str] = {}
+
+        self._MONITORINFOEXW: Any = None
+        self._MONITORENUMPROC: Any = None
+        self._WNDENUMPROC: Any = None
+        self._get_window_long: Any = None
 
         self._setup_signatures()
         self.enable_dpi_awareness()
 
-    @staticmethod
-    def _try_load_dll(name: str) -> Any | None:
+    def _load_system_dll(self, name: str, *, required: bool) -> Any | None:
+        """Load a Windows system DLL strictly from System32 to prevent DLL hijacking."""
         try:
-            return ctypes.WinDLL(name, use_last_error=True)
+            return self._win_dll(name, use_last_error=True, winmode=LOAD_LIBRARY_SEARCH_SYSTEM32)
         except OSError:
+            if required:
+                raise
             return None
 
     def _setup_signatures(self) -> None:
@@ -152,7 +222,7 @@ class Win32Backend(WindowBackend):
             u32.SetProcessDPIAware.argtypes = []
             u32.SetProcessDPIAware.restype = wt.BOOL
 
-        self._MONITORENUMPROC = ctypes.WINFUNCTYPE(
+        self._MONITORENUMPROC = self._win_functype(
             wt.BOOL, wt.HMONITOR, wt.HDC, ctypes.POINTER(wt.RECT), wt.LPARAM
         )
         u32.EnumDisplayMonitors.argtypes = [
@@ -166,7 +236,7 @@ class Win32Backend(WindowBackend):
         u32.GetMonitorInfoW.argtypes = [wt.HMONITOR, ctypes.POINTER(MONITORINFOEXW)]
         u32.GetMonitorInfoW.restype = wt.BOOL
 
-        self._WNDENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+        self._WNDENUMPROC = self._win_functype(wt.BOOL, wt.HWND, wt.LPARAM)
         u32.EnumWindows.argtypes = [self._WNDENUMPROC, wt.LPARAM]
         u32.EnumWindows.restype = wt.BOOL
 
@@ -339,7 +409,7 @@ class Win32Backend(WindowBackend):
 
     def _get_class_name(self, hwnd: int) -> str:
         written = self._user32.GetClassNameW(hwnd, self._class_buf, len(self._class_buf))
-        return self._class_buf.value if written > 0 else ""
+        return str(self._class_buf.value) if written > 0 else ""
 
     def _get_raw_rect(self, hwnd: int) -> Rect:
         if self._user32.GetWindowRect(hwnd, ctypes.byref(self._rect_buf)):
@@ -389,7 +459,7 @@ class Win32Backend(WindowBackend):
             if self._kernel32.QueryFullProcessImageNameW(
                 handle, 0, self._path_buf, ctypes.byref(self._dword_buf)
             ):
-                path = self._path_buf.value
+                path = str(self._path_buf.value)
                 if len(self._pid_path_cache) >= _PID_CACHE_MAX:
                     self._pid_path_cache.clear()
                 self._pid_path_cache[pid] = path
@@ -541,35 +611,36 @@ class Win32Backend(WindowBackend):
         args: list[str] | None = None,
         working_dir: str | None = None,
     ) -> int | None:
-        args = args or []
-        cmd = command.strip()
-        if not cmd:
-            raise ValueError("App command cannot be empty")
+        cmd, safe_args, cwd, is_uri = classify_and_validate_launch(command, args, working_dir)
 
-        scheme = cmd.split(":", 1)[0] if ":" in cmd else ""
-        is_uri = "://" in cmd or (
-            len(scheme) > 1
-            and not Path(cmd).drive
-            and not cmd.startswith("\\")
-            and scheme.replace("-", "").replace("+", "").isalnum()
-        )
-        if is_uri or (cmd.lower().endswith(".lnk") and not args):
-            os.startfile(cmd)  # type: ignore[attr-defined]
+        if cwd is not None and not Path(cwd).is_dir():
+            raise FileNotFoundError(f"Working directory does not exist: {cwd}")
+
+        if is_uri:
+            os.startfile(cmd)  # type: ignore[attr-defined]  # noqa: S606 - URI scheme strictly allowlisted above
+            return None
+
+        if cmd.lower().endswith(".lnk") and not safe_args:
+            lnk_path = Path(cmd)
+            if not lnk_path.is_file():
+                raise FileNotFoundError(f"Shortcut file not found: {cmd}")
+            os.startfile(str(lnk_path.resolve()))  # type: ignore[attr-defined]  # noqa: S606 - verified local .lnk file
             return None
 
         try:
-            proc = subprocess.Popen(
-                [cmd, *args],
-                cwd=working_dir or None,
+            proc = subprocess.Popen(  # noqa: S603 - shell=False with validated user profile command/args
+                [cmd, *safe_args],
+                cwd=cwd,
+                shell=False,
                 creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
                 close_fds=True,
             )
             return proc.pid
         except FileNotFoundError:
             if self._shell32 is not None:
-                params = subprocess.list2cmdline(args) if args else None
+                params = subprocess.list2cmdline(safe_args) if safe_args else None
                 result = self._shell32.ShellExecuteW(
-                    None, "open", cmd, params, working_dir or None, SW_SHOW
+                    None, "open", cmd, params, cwd, SW_SHOW
                 )
                 if result and int(result) > 32:
                     return None

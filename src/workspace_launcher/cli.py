@@ -7,7 +7,14 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .config import default_profiles_dir, list_profiles, load_profile, save_profile
+from .config import (
+    default_profiles_dir,
+    list_profiles,
+    load_profile,
+    save_profile,
+    validate_profile_name,
+    validate_safe_text,
+)
 
 if TYPE_CHECKING:
     from .win32_api import WindowBackend
@@ -55,8 +62,11 @@ def _cmd_capture(args: argparse.Namespace, backend: WindowBackend | None = None)
     if backend is None:
         backend = _create_backend()
 
-    profiles_dir = Path(args.profiles_dir) if args.profiles_dir else default_profiles_dir()
-    output_path = Path(args.output) if args.output else (profiles_dir / f"{args.name}.json")
+    safe_name = validate_profile_name(args.name)
+    profiles_dir = (
+        Path(args.profiles_dir) if args.profiles_dir else default_profiles_dir()
+    ).resolve()
+    output_path = Path(args.output) if args.output else (profiles_dir / f"{safe_name}.json")
     if output_path.exists() and not args.force:
         print(
             f"Error: {output_path} already exists. Pass --force to overwrite.",
@@ -69,7 +79,7 @@ def _cmd_capture(args: argparse.Namespace, backend: WindowBackend | None = None)
 
     profile, monitors = capture_workspace_profile(
         backend,
-        args.name,
+        safe_name,
         description=args.description or "",
         relative=args.relative,
         include_minimized=args.include_minimized,
@@ -179,7 +189,15 @@ def _cmd_shortcut(args: argparse.Namespace) -> int:
         print("Shortcut creation is only supported on Windows.", file=sys.stderr)
         return 1
 
+    import os
     import subprocess
+
+    safe_profile = validate_profile_name(args.profile)
+    safe_shortcut = None
+    if args.shortcut_name:
+        safe_shortcut = validate_safe_text(args.shortcut_name.strip(), "shortcut_name")
+        if ".." in safe_shortcut or any(ch in safe_shortcut for ch in r'\/:*?"<>|'):
+            raise ValueError(f"Invalid shortcut name: {args.shortcut_name!r}")
 
     repo_root = Path(__file__).resolve().parents[2]
     ps_script = repo_root / "scripts" / "create_shortcut.ps1"
@@ -187,22 +205,25 @@ def _cmd_shortcut(args: argparse.Namespace) -> int:
         print(f"Shortcut helper script not found: {ps_script}", file=sys.stderr)
         return 1
 
+    system_root = os.environ.get("SystemRoot", r"C:\Windows")
+    ps_exe = str(Path(system_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
+
     cmd = [
-        "powershell.exe",
+        ps_exe,
         "-NoProfile",
         "-ExecutionPolicy",
         "Bypass",
         "-File",
         str(ps_script),
         "-Profile",
-        args.profile,
+        safe_profile,
     ]
-    if args.shortcut_name:
-        cmd.extend(["-ShortcutName", args.shortcut_name])
+    if safe_shortcut:
+        cmd.extend(["-ShortcutName", safe_shortcut])
     if args.snap_only:
         cmd.append("-SnapOnly")
 
-    completed = subprocess.run(cmd, check=False)
+    completed = subprocess.run(cmd, shell=False, check=False)  # noqa: S603 - System32 PowerShell with validated args
     return completed.returncode
 
 

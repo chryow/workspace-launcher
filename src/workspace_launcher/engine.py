@@ -344,7 +344,9 @@ class WorkspaceEngine:
                         still_pending.append(task)
                         continue
 
-                assert task.matched_at is not None
+                if task.matched_at is None:
+                    still_pending.append(task)
+                    continue
                 if (now - task.matched_at) < task.app.settle_delay:
                     still_pending.append(task)
                     continue

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 from .models import FrameInsets, MonitorInfo, PlacementSpec, Rect
 
 # Fractional (x, y, width, height) presets relative to a monitor's work area.
@@ -112,9 +114,15 @@ def _parse_dimension(value: int | float | str, total: int) -> int:
         text = value.strip()
         if text.endswith("%"):
             pct = float(text[:-1].strip())
+            if not math.isfinite(pct):
+                raise ValueError(f"Non-finite percentage value: {value!r}")
             return round((pct / 100.0) * total)
-        return round(float(text))
-    return round(float(value))
+        num = float(text)
+    else:
+        num = float(value)
+    if not math.isfinite(num):
+        raise ValueError(f"Non-finite coordinate value: {value!r}")
+    return round(num)
 
 
 def resolve_placement_rect(
