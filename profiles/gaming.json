@@ -1,0 +1,76 @@
+{
+  "name": "gaming",
+  "description": "Home gaming routine: Discord, Chrome, Spotify, and Steam snapped cleanly across your desktop.",
+  "default_timeout": 25.0,
+  "poll_interval": 0.25,
+  "compensate_borders": true,
+  "apps": [
+    {
+      "name": "Discord",
+      "command": "%LOCALAPPDATA%\\Discord\\Update.exe",
+      "args": [
+        "--processStart",
+        "Discord.exe"
+      ],
+      "match": {
+        "process_name": "Discord.exe"
+      },
+      "placement": {
+        "monitor": 0,
+        "snap": "left-third"
+      },
+      "settle_delay": 0.6,
+      "timeout": 30.0
+    },
+    {
+      "name": "Browser",
+      "command": "chrome",
+      "args": [
+        "--new-window",
+        "https://www.youtube.com"
+      ],
+      "match": {
+        "process_name": "chrome.exe"
+      },
+      "placement": {
+        "monitor": 0,
+        "x": "33.33%",
+        "y": "0%",
+        "width": "66.67%",
+        "height": "60%",
+        "relative": true
+      },
+      "reuse_existing": true
+    },
+    {
+      "name": "Spotify",
+      "command": "%APPDATA%\\Spotify\\Spotify.exe",
+      "match": {
+        "process_name": "Spotify.exe"
+      },
+      "placement": {
+        "monitor": 0,
+        "x": "33.33%",
+        "y": "60%",
+        "width": "66.67%",
+        "height": "40%",
+        "relative": true
+      },
+      "settle_delay": 0.5
+    },
+    {
+      "name": "Steam",
+      "command": "%PROGRAMFILES(X86)%\\Steam\\steam.exe",
+      "match": {
+        "process_name": "steamwebhelper.exe",
+        "title_contains": "Steam"
+      },
+      "placement": {
+        "monitor": 0,
+        "snap": "center"
+      },
+      "timeout": 30.0,
+      "focus": true
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "workspace-launcher"
+version = "1.0.0"
+description = "One-click Windows workspace launcher that opens your routine apps and snaps each window to exact screen coordinates via the Win32 API."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+wslaunch = "workspace_launcher.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

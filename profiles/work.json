@@ -1,0 +1,44 @@
+{
+  "name": "work",
+  "description": "Multi-monitor productivity routine using exact pixel coordinates and snap presets.",
+  "default_timeout": 20.0,
+  "poll_interval": 0.25,
+  "compensate_borders": true,
+  "apps": [
+    {
+      "name": "VS Code",
+      "command": "%LOCALAPPDATA%\\Programs\\Microsoft VS Code\\Code.exe",
+      "match": {
+        "process_name": "Code.exe"
+      },
+      "placement": {
+        "monitor": 0,
+        "snap": "left-two-thirds"
+      },
+      "focus": true
+    },
+    {
+      "name": "Windows Terminal",
+      "command": "wt.exe",
+      "match": {
+        "process_name": "WindowsTerminal.exe"
+      },
+      "placement": {
+        "monitor": 0,
+        "snap": "right-third"
+      }
+    },
+    {
+      "name": "Browser",
+      "command": "chrome",
+      "match": {
+        "process_name": "chrome.exe"
+      },
+      "placement": {
+        "monitor": 1,
+        "snap": "full",
+        "state": "maximized"
+      }
+    }
+  ]
+}
